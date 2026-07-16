@@ -241,9 +241,6 @@ coefficient_rules(const ex &poly, const symvector &vars)
         factor_iter(term, [&](const ex &factor, int power) {
             auto it = var2idx.find(factor);
             if (it != var2idx.end()) {
-                if (power < 0) {
-                    throw PolyexpError("G is not polynomial in " + symbol_name(factor));
-                }
                 exponents[it->second] += power;
                 return;
             }
@@ -270,6 +267,46 @@ coefficient_rules(const ex &poly, const symvector &vars)
         }
     }
     return result;
+}
+
+static vector<long>
+normalize_laurent_rules(map<vector<long>, ex> &rules)
+{
+    vector<long> shift;
+    if (rules.empty()) {
+        return shift;
+    }
+    shift.assign(rules.begin()->first.size(), 0);
+    bool first = true;
+    for (const auto &rule : rules) {
+        if (first) {
+            shift = rule.first;
+            first = false;
+            continue;
+        }
+        for (size_t i = 0; i < shift.size(); i++) {
+            shift[i] = min(shift[i], rule.first[i]);
+        }
+    }
+    bool needs_shift = false;
+    for (long value : shift) {
+        needs_shift = needs_shift || value < 0;
+    }
+    if (!needs_shift) {
+        fill(shift.begin(), shift.end(), 0);
+        return shift;
+    }
+
+    map<vector<long>, ex> normalized;
+    for (const auto &rule : rules) {
+        vector<long> exponents = rule.first;
+        for (size_t i = 0; i < exponents.size(); i++) {
+            exponents[i] -= shift[i];
+        }
+        normalized[exponents] += rule.second;
+    }
+    rules.swap(normalized);
+    return shift;
 }
 
 static matrix
@@ -681,6 +718,81 @@ print_regions(const vector<vector<ex>> &regions)
     cout << "}" << endl;
 }
 
+static string
+json_escape(const string &value)
+{
+    ostringstream out;
+    for (char c : value) {
+        switch (c) {
+        case '"':
+            out << "\\\"";
+            break;
+        case '\\':
+            out << "\\\\";
+            break;
+        case '\b':
+            out << "\\b";
+            break;
+        case '\f':
+            out << "\\f";
+            break;
+        case '\n':
+            out << "\\n";
+            break;
+        case '\r':
+            out << "\\r";
+            break;
+        case '\t':
+            out << "\\t";
+            break;
+        default:
+            out << c;
+            break;
+        }
+    }
+    return out.str();
+}
+
+static void
+print_json_region_entry(const ex &entry)
+{
+    ex value = entry.normal();
+    if (!is_a<numeric>(value)) {
+        throw PolyexpError("region entry is not rational");
+    }
+    numeric n = ex_to<numeric>(value);
+    if (!n.is_rational()) {
+        throw PolyexpError("region entry is not rational");
+    }
+    if (n.is_integer()) {
+        cout << n;
+        return;
+    }
+    ostringstream rendered;
+    rendered << n;
+    cout << "\"" << json_escape(rendered.str()) << "\"";
+}
+
+static void
+print_json_regions(const vector<vector<ex>> &regions)
+{
+    cout << "[";
+    for (size_t i = 0; i < regions.size(); i++) {
+        if (i != 0) {
+            cout << ",";
+        }
+        cout << "[";
+        for (size_t j = 0; j < regions[i].size(); j++) {
+            if (j != 0) {
+                cout << ",";
+            }
+            print_json_region_entry(regions[i][j]);
+        }
+        cout << "]";
+    }
+    cout << "]" << endl;
+}
+
 static void
 print_variables(const symvector &vars)
 {
@@ -716,7 +828,7 @@ print_points(const vector<vector<long>> &points)
 }
 
 static int
-run(const char *specfile, bool quiet, bool useAsy)
+run(const char *specfile, bool quiet, bool useAsy, bool json)
 {
     parser reader;
     ex input = readfile(specfile, reader);
@@ -740,24 +852,44 @@ run(const char *specfile, bool quiet, bool useAsy)
     pvs.insert(pvs.end(), x.begin(), x.end());
     validate_known_symbols(G, pvs);
     map<vector<long>, ex> rules = coefficient_rules(G, pvs);
+    vector<long> laurent_shift = normalize_laurent_rules(rules);
 
     vector<vector<long>> points;
     for (const auto &rule : rules) {
         points.push_back(rule.first);
     }
     vector<vector<ex>> regions = useAsy ? asy_regions_from_points(points, x.size()) : regions_from_points(points);
-    if (!quiet) {
+    if (!quiet && !json) {
         cout << "Polynomial mode: " << (useAsy ? "Asy U*F" : "U+F") << "\n";
         cout << "Feynman parameters: ";
         print_variables(x);
         cout << "\nU: " << uf.first
              << "\nF: " << uf.second
-             << "\nG: " << G
+             << "\nG: " << G;
+        bool shifted = false;
+        for (long value : laurent_shift) {
+            shifted = shifted || value != 0;
+        }
+        if (shifted) {
+            cout << "\nLaurent exponent shift: {";
+            for (size_t i = 0; i < laurent_shift.size(); i++) {
+                if (i != 0) {
+                    cout << ", ";
+                }
+                cout << laurent_shift[i];
+            }
+            cout << "}";
+        }
+        cout
              << "\nNewton polytope points: ";
         print_points(points);
         cout << "\nRegions: ";
     }
-    print_regions(regions);
+    if (json) {
+        print_json_regions(regions);
+    } else {
+        print_regions(regions);
+    }
     return 0;
 }
 
@@ -766,6 +898,7 @@ main(int argc, char **argv)
 {
     bool quiet = false;
     bool useAsy = false;
+    bool json = false;
     const char *specfile = nullptr;
     for (int i = 1; i < argc; i++) {
         string arg = argv[i];
@@ -773,19 +906,21 @@ main(int argc, char **argv)
             quiet = true;
         } else if (arg == "--asy") {
             useAsy = true;
+        } else if (arg == "--json") {
+            json = true;
         } else if (specfile == nullptr) {
             specfile = argv[i];
         } else {
-            cerr << "usage: polyexp [-q] [--asy] spec-file" << endl;
+            cerr << "usage: polyexp [-q] [--asy] [--json] spec-file" << endl;
             return 2;
         }
     }
     if (specfile == nullptr) {
-        cerr << "usage: polyexp [-q] [--asy] spec-file" << endl;
+        cerr << "usage: polyexp [-q] [--asy] [--json] spec-file" << endl;
         return 2;
     }
     try {
-        return run(specfile, quiet, useAsy);
+        return run(specfile, quiet, useAsy, json);
     } catch (const exception &e) {
         cerr << "polyexp: " << e.what() << endl;
         return 1;

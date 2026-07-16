@@ -27,6 +27,8 @@ Convex-hull support hyperplanes are computed with Normaliz.
 - Finds regions from the Newton polytope of `G = U + F` by default.
 - Provides `--asy` mode for the core `PExpand`-style `U*F` path.
 - Prints either a verbose diagnostic trace or only the regions vector.
+- Supports compact JSON output for callers that do not want to parse
+  Mathematica-style lists.
 
 ## Dependencies
 
@@ -63,9 +65,10 @@ make clean
 ## Usage
 
 ```bash
-./polyexp [-q] [--asy] spec-file
+./polyexp [-q] [--asy] [--json] spec-file
 ./polyexp -q input.m
 ./polyexp --asy <spec-file>
+./polyexp --json input.m
 ./polyexp -q - < input.m
 ```
 
@@ -75,6 +78,8 @@ Arguments:
 - `-q`: quiet mode. Print only the region vector.
 - `--asy`: analyze `U*F` with the Asy-style region finder instead of the
   default `U + F` mode.
+- `--json`: print the regions vector as JSON. Input remains the same
+  Mathematica-style format.
 
 ## Input Format
 
@@ -115,6 +120,19 @@ Quiet mode prints only the regions vector in Mathematica-style list syntax:
 ```text
 {{-1, -1}}
 ```
+
+JSON mode prints only the regions vector as a compact JSON list of lists:
+
+```bash
+./polyexp --json tests/fixtures/one_loop.input
+```
+
+```json
+[[-1,-1]]
+```
+
+Integer region entries are JSON numbers. Non-integer rational entries are
+printed as exact strings, for example `"1/2"`.
 
 Verbose mode prints the polynomial mode, Feynman parameters, `U`, `F`, the
 analyzed polynomial, Newton polytope points, and the final regions:
